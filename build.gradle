@@ -1,0 +1,94 @@
+// Builds against Minecraft 26.3 + Fabric (versions in gradle.properties). Minecraft 26.x ships
+// unobfuscated, so there is no mappings line: code uses Mojang names.
+plugins {
+	id 'net.fabricmc.fabric-loom' version "${loom_version}"
+}
+
+loom {
+	splitEnvironmentSourceSets()
+	mods {
+		"wpmc" {
+			sourceSet sourceSets.main
+			sourceSet sourceSets.client
+		}
+	}
+	runs {
+		client {
+			programArgs "--username", "WaterparkDev"
+			vmArgs "-Dwpmc.port=47560"
+		}
+	}
+}
+
+// Fabric client game test (src/gametest/): boots the real client, makes a world, and drives the mod
+// through wpmc-bridge. Run with:  ./gradlew runClientGameTest   (Linux headless: under xvfb-run)
+fabricApi {
+	configureTests {
+		createSourceSet = true
+		modId = "wpmc-gametest"
+		enableGameTests = false        // no server-side content to test; the mod is client-only
+		enableClientGameTests = true
+		eula = true                    // accepts the Minecraft EULA for the test run
+	}
+}
+
+// Hand the game test the bridge binary and a port that doesn't clash with a running bridge.
+loom.runs.matching { it.name == "clientGameTest" }.configureEach {
+	vmArg "-Dwpmc.bridge=${project.findProperty('wpmcBridge') ?: "${rootDir}/../bridge/target/release/wpmc-bridge"}"
+	vmArg "-Dwpmc.port=47570"
+	vmArg "-Xmx2G"
+	// collision performance test (WpmcStressGameTest): ./gradlew runClientGameTest -PwpmcStress=true
+	vmArg "-Dwpmc.stress=${project.findProperty('wpmcStress') ?: 'false'}"
+	// compatibility runs with other mods' release jars (e.g. Essential): ./gradlew runClientGameTest -PextraMods=/path/a.jar
+	if (project.hasProperty('extraMods')) {
+		vmArg "-Dfabric.addMods=${project.property('extraMods')}"
+	}
+	if (project.hasProperty('essentialDev')) {
+		vmArg "-Dfabric.addMods=${project.property('essentialDev')}/essential.jar"
+		vmArg "-Dfabric.remapClasspathFile=${project.property('essentialDev')}/remap-classpath.txt"
+	}
+	if (project.hasProperty('extraJvm')) {
+		project.property('extraJvm').toString().split(' ').each { vmArg it }
+	}
+}
+
+dependencies {
+	// Essential compatibility runs (-PessentialDev=<dir>): an empty identity mappings file so Essential's loader can "remap"
+	// itself in the development environment (Minecraft 26.x has no obfuscation to remap)
+	if (project.hasProperty('essentialDev')) {
+		gametestRuntimeOnly files("${project.property('essentialDev')}/devmap.jar")
+	}
+	minecraft "com.mojang:minecraft:${project.minecraft_version}"
+	implementation "net.fabricmc:fabric-loader:${project.loader_version}"
+	implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
+}
+
+processResources {
+	def version = project.version
+	inputs.property "version", version
+	filesMatching("fabric.mod.json") {
+		expand "version": version
+	}
+}
+
+tasks.withType(JavaCompile).configureEach {
+	it.options.release = 25
+	it.options.compilerArgs += ["-Xlint:all", "-Xlint:-processing", "-Xlint:-serial"]
+}
+
+java {
+	sourceCompatibility = JavaVersion.VERSION_25
+	targetCompatibility = JavaVersion.VERSION_25
+}
+
+// Compatibility runs with mods that refuse a development environment (Essential remaps itself when
+// FabricLoader.isDevelopmentEnvironment()): ./gradlew runClientGameTest -PextraMods=... -PprodLike=true
+// launches with fabric.development=false (Minecraft 26.x is unobfuscated, so dev and production names are the same).
+if (project.hasProperty('prodLike')) {
+	tasks.named('generateDLIConfig').configure {
+		doLast {
+			def cfg = file("${projectDir}/.gradle/loom-cache/launch.cfg")
+			cfg.text = cfg.text.replace('fabric.development=true', 'fabric.development=false')
+		}
+	}
+}
